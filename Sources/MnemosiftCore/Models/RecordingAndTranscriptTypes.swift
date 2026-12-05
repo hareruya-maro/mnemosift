@@ -81,6 +81,7 @@ public struct Transcript: Codable, Sendable, Identifiable, Equatable, Hashable {
     public var projectIds: [UUID]
     public var sttModelId: String
     public var correctionMode: RealtimeCorrectionMode
+    public var summaryLLMModelId: String?
     public var language: String
     public var createdAt: Date
     public var updatedAt: Date
@@ -92,6 +93,7 @@ public struct Transcript: Codable, Sendable, Identifiable, Equatable, Hashable {
         projectIds: [UUID] = [],
         sttModelId: String,
         correctionMode: RealtimeCorrectionMode = .fastAI,
+        summaryLLMModelId: String? = nil,
         language: String = "ja-JP",
         createdAt: Date = Date(),
         updatedAt: Date = Date()
@@ -102,6 +104,7 @@ public struct Transcript: Codable, Sendable, Identifiable, Equatable, Hashable {
         self.projectIds = projectIds
         self.sttModelId = sttModelId
         self.correctionMode = correctionMode
+        self.summaryLLMModelId = summaryLLMModelId
         self.language = language
         self.createdAt = createdAt
         self.updatedAt = updatedAt

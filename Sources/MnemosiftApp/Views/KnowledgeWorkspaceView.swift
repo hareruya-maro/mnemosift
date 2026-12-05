@@ -9,19 +9,22 @@ public struct KnowledgeWorkspaceView: View {
 
     public enum KnowledgeCategoryTab: String, CaseIterable, Identifiable {
         case all = "すべて"
-        case documents = "📄 資料・ファイル"
-        case meetings = "📝 過去の議事録"
-        case vocabulary = "📖 専門用語辞書"
-        case proposals = "✨ AI整理提案"
+        case documents = "資料"
+        case meetings = "議事録"
+        case vocabulary = "用語"
+        case proposals = "整理提案"
         public var id: String { rawValue }
     }
 
-    @State private var searchQuery: String = ""
+    private enum AddItem: String, Identifiable {
+        case document, folder, vocabulary
+        var id: Self { self }
+    }
+
+    let submittedQuery: String
     @State private var searchScope: SearchScopeMode = .projectPriority
     @State private var selectedCategory: KnowledgeCategoryTab = .all
-    @State private var isShowingAddDocumentPopover: Bool = false
-    @State private var isShowingFolderImportPopover: Bool = false
-    @State private var isShowingAddVocabPopover: Bool = false
+    @State private var addItem: AddItem?
     @State private var isDropTargeted: Bool = false
     @State private var customFolderPathInput: String = ""
     @State private var includeSubdirectoriesForImport: Bool = true
@@ -44,202 +47,123 @@ public struct KnowledgeWorkspaceView: View {
     // AIチャット質問用
     @State private var ragQuestionInput: String = "標準LLMやSTTモデルについてどう決まりましたか？"
 
-    public init(workspace: AppWorkspaceController) {
+    public init(workspace: AppWorkspaceController, submittedQuery: String = "") {
         self.workspace = workspace
+        self.submittedQuery = submittedQuery
     }
 
     public var body: some View {
-        VStack(spacing: 0) {
-            topSearchAndFilterBar
-            Divider()
+        HSplitView {
+            leftKnowledgeListColumn
+                .frame(minWidth: 310, idealWidth: 380, maxWidth: 500, maxHeight: .infinity)
 
-            HSplitView {
-                leftKnowledgeListColumn
-                    .frame(minWidth: 320, idealWidth: 420, maxWidth: 520, maxHeight: .infinity)
-
-                rightDetailAndRAGChatColumn
-                    .frame(minWidth: 340, idealWidth: 540, maxWidth: .infinity, maxHeight: .infinity)
+            rightDetailAndRAGChatColumn
+                .frame(minWidth: 340, idealWidth: 540, maxWidth: .infinity, maxHeight: .infinity)
+        }
+        .onChange(of: submittedQuery, initial: true) { runHybridSearch() }
+        .onChange(of: searchScope) { runHybridSearch() }
+        .onChange(of: workspace.searchService.selectedHybridMode) { runHybridSearch() }
+        .onChange(of: workspace.selectedProjectId) { runHybridSearch() }
+        .onChange(of: workspace.selectedDocumentId) { isEditingSelectedDoc = false }
+        .toolbar {
+            ToolbarItem(placement: .automatic) {
+                addMenu
             }
         }
-        .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
+        .sheet(item: $addItem) { item in
+            switch item {
+            case .document: addDocumentSheet
+            case .folder: folderBulkImportSheet
+            case .vocabulary: addVocabularySheet
+            }
+        }
+        .overlay {
+            if isDropTargeted {
+                RoundedRectangle(cornerRadius: 8)
+                    .strokeBorder(Color.accentColor, lineWidth: 2)
+                    .padding(4)
+                    .allowsHitTesting(false)
+            }
+        }
         .onDrop(of: [.fileURL], isTargeted: $isDropTargeted) { providers in
             handleFileDrop(providers)
         }
     }
 
-    // MARK: - Top Search & Action Bar
-
-    private var topSearchAndFilterBar: some View {
-        VStack(alignment: .leading, spacing: 10) {
-            ViewThatFits(in: .horizontal) {
-                // 十分な幅がある場合: 1行で並べる
-                HStack(spacing: 10) {
-                    searchBarInputField
-                    searchScopePickerView
-                    searchModePickerView
-                    searchExecuteButtonView
-                    Spacer(minLength: 4)
-                    knowledgeActionButtonsView
-                }
-
-                // 狭い場合: 2行に折り返す
-                VStack(alignment: .leading, spacing: 8) {
-                    HStack(spacing: 8) {
-                        searchBarInputField
-                        searchExecuteButtonView
-                        Spacer(minLength: 4)
-                        knowledgeActionButtonsView
-                    }
-                    HStack(spacing: 8) {
-                        searchScopePickerView
-                        searchModePickerView
-                        Spacer()
-                    }
-                }
+    private var addMenu: some View {
+        Menu("資料と用語を管理", systemImage: "plus") {
+            Button("資料を追加…", systemImage: "doc.badge.plus") {
+                addItem = .document
             }
 
-            HStack(spacing: 8) {
-                ForEach(KnowledgeCategoryTab.allCases) { tab in
-                    let isSelected = selectedCategory == tab
-                    Button {
-                        selectedCategory = tab
-                    } label: {
-                        HStack(spacing: 4) {
-                            Text(tab.rawValue)
-                            if tab == .proposals {
-                                let count = workspace.documentService.operationHistories.filter { $0.status == .pendingApproval }.count
-                                if count > 0 {
-                                    Text("\(count)")
-                                        .font(.caption2.bold())
-                                        .padding(.horizontal, 5)
-                                        .padding(.vertical, 1)
-                                        .background(.orange, in: Capsule())
-                                        .foregroundStyle(.white)
-                                }
-                            }
-                        }
-                        .font(.caption.bold())
-                        .padding(.horizontal, 12)
-                        .padding(.vertical, 5)
-                        .background(
-                            isSelected ? Color.blue : Color.secondary.opacity(0.12),
-                            in: Capsule()
-                        )
-                        .foregroundStyle(isSelected ? .white : .primary)
-                    }
-                    .buttonStyle(.plain)
-                }
-
-                Spacer()
-
-                Text("ファイルを画面へドラッグ＆ドロップして即座にAI分類・インデックス登録可能")
-                    .font(.caption2)
-                    .foregroundStyle(.secondary)
+            Button("フォルダを読み込む…", systemImage: "folder.badge.plus") {
+                addItem = .folder
             }
-        }
-        .padding(.horizontal, 18)
-        .padding(.vertical, 12)
-        .background(.regularMaterial)
-    }
 
-    private var searchBarInputField: some View {
-        HStack {
-            Image(systemName: "magnifyingglass")
-                .foregroundStyle(.secondary)
-            TextField("資料・議事録・発言キーワードや自然言語で検索...", text: $searchQuery)
-                .textFieldStyle(.plain)
-                .frame(minWidth: 120)
-                .onSubmit {
+            Button("用語を登録…", systemImage: "character.book.closed") {
+                addItem = .vocabulary
+            }
+
+            Divider()
+
+            Button("検索インデックスを再生成", systemImage: "arrow.clockwise") {
+                if let count = try? workspace.searchService.regenerateAllSearchIndexes() {
+                    workspace.statusBannerMessage = "検索インデックスを再生成しました（\(count)件）"
                     runHybridSearch()
                 }
-            if !searchQuery.isEmpty {
-                Button("クリア", systemImage: "xmark.circle.fill") {
-                    searchQuery = ""
-                }
-                .labelStyle(.iconOnly)
-                .buttonStyle(.plain)
-                .foregroundStyle(.secondary)
             }
         }
-        .padding(8)
-        .background(.quaternary.opacity(0.4), in: RoundedRectangle(cornerRadius: 8))
+        .help("資料・フォルダ・用語の追加と検索インデックス管理")
     }
 
-    private var searchScopePickerView: some View {
+    private var listFilters: some View {
+        VStack(alignment: .leading, spacing: 8) {
+            if submittedQuery.isEmpty {
+                Picker("カテゴリ", selection: $selectedCategory) {
+                    ForEach(KnowledgeCategoryTab.allCases) { tab in
+                        if tab == .proposals {
+                            let pendingCount = workspace.documentService.operationHistories.count { $0.status == .pendingApproval }
+                            Text(pendingCount > 0 ? "\(tab.rawValue) (\(pendingCount))" : tab.rawValue)
+                                .tag(tab)
+                        } else {
+                            Text(tab.rawValue).tag(tab)
+                        }
+                    }
+                }
+                .pickerStyle(.segmented)
+                .labelsHidden()
+            }
+
+            ViewThatFits(in: .horizontal) {
+                HStack {
+                    searchScopePicker
+                    searchMethodPicker
+                }
+
+                VStack(alignment: .leading, spacing: 6) {
+                    searchScopePicker
+                    searchMethodPicker
+                }
+            }
+        }
+        .controlSize(.small)
+        .padding(.horizontal, 14)
+        .padding(.vertical, 10)
+    }
+
+    private var searchScopePicker: some View {
         Picker("範囲", selection: $searchScope) {
             ForEach(SearchScopeMode.allCases) { mode in
                 Text(mode.displayName).tag(mode)
             }
         }
-        .controlSize(.small)
-        .frame(minWidth: 120, maxWidth: 175)
-        .onChange(of: searchScope) {
-            if !searchQuery.isEmpty { runHybridSearch() }
-        }
     }
 
-    private var searchModePickerView: some View {
-        Picker(
-            "方式",
-            selection: Binding(
-                get: { workspace.searchService.selectedHybridMode },
-                set: { workspace.searchService.selectedHybridMode = $0 }
-            )
-        ) {
-            ForEach(HybridSearchExecutionMode.allCases) { hMode in
-                Text(hMode.displayName).tag(hMode)
-            }
-        }
-        .controlSize(.small)
-        .frame(minWidth: 150, maxWidth: 220)
-        .onChange(of: workspace.searchService.selectedHybridMode) {
-            if !searchQuery.isEmpty { runHybridSearch() }
-        }
-    }
-
-    private var searchExecuteButtonView: some View {
-        Button("検索", systemImage: "sparkle.magnifyingglass") {
-            runHybridSearch()
-        }
-        .buttonStyle(.borderedProminent)
-        .controlSize(.small)
-    }
-
-    private var knowledgeActionButtonsView: some View {
-        HStack(spacing: 6) {
-            Button("インデックス再生成", systemImage: "arrow.triangle.2.circlepath") {
-                if let count = try? workspace.searchService.regenerateAllSearchIndexes() {
-                    workspace.statusBannerMessage = "✅ 2階層ハイブリッド検索インデックスを再生成しました（\(count)件）"
-                }
-            }
-            .buttonStyle(.bordered)
-            .controlSize(.small)
-
-            Button("📁 フォルダ一括読込", systemImage: "folder.badge.plus") {
-                isShowingFolderImportPopover = true
-            }
-            .buttonStyle(.bordered)
-            .controlSize(.small)
-            .popover(isPresented: $isShowingFolderImportPopover) {
-                folderBulkImportPopoverContent
-            }
-
-            Button("＋ 資料を追加", systemImage: "doc.badge.plus") {
-                isShowingAddDocumentPopover = true
-            }
-            .buttonStyle(.bordered)
-            .controlSize(.small)
-            .popover(isPresented: $isShowingAddDocumentPopover) {
-                addDocumentPopoverContent
-            }
-
-            Button("＋ 用語登録", systemImage: "character.book.closed") {
-                isShowingAddVocabPopover = true
-            }
-            .buttonStyle(.bordered)
-            .controlSize(.small)
-            .popover(isPresented: $isShowingAddVocabPopover) {
-                addVocabularyPopoverContent
+    private var searchMethodPicker: some View {
+        @Bindable var searchService = workspace.searchService
+        return Picker("方式", selection: $searchService.selectedHybridMode) {
+            ForEach(HybridSearchExecutionMode.allCases) { mode in
+                Text(mode.displayName).tag(mode)
             }
         }
     }
@@ -247,50 +171,50 @@ public struct KnowledgeWorkspaceView: View {
     // MARK: - Left Column: Filtered List or Hybrid Search Results
 
     private var leftKnowledgeListColumn: some View {
-        ScrollView {
-            LazyVStack(alignment: .leading, spacing: 10) {
-                if !searchQuery.trimmingCharacters(in: .whitespaces).isEmpty {
-                    searchHitListSection
-                } else {
-                    switch selectedCategory {
-                    case .all:
-                        documentsListSection
-                        meetingsListSection
-                        vocabularyListSection
-                    case .documents:
-                        documentsListSection
-                    case .meetings:
-                        meetingsListSection
-                    case .vocabulary:
-                        vocabularyListSection
-                    case .proposals:
-                        fileOrganizationProposalsSection
+        VStack(spacing: 0) {
+            listFilters
+            Divider()
+
+            ScrollView {
+                LazyVStack(alignment: .leading, spacing: 10) {
+                    if !submittedQuery.isEmpty {
+                        searchHitListSection
+                    } else {
+                        switch selectedCategory {
+                        case .all:
+                            documentsListSection
+                            meetingsListSection
+                            vocabularyListSection
+                        case .documents:
+                            documentsListSection
+                        case .meetings:
+                            meetingsListSection
+                        case .vocabulary:
+                            vocabularyListSection
+                        case .proposals:
+                            fileOrganizationProposalsSection
+                        }
                     }
                 }
+                .padding(14)
             }
-            .padding(14)
         }
+        .background(Color(nsColor: .controlBackgroundColor))
     }
 
     private var searchHitListSection: some View {
         let docHits = workspace.searchService.lastDocumentSearchResults
         let metrics = workspace.searchService.lastStorageAndSpeedMetrics
         return VStack(alignment: .leading, spacing: 8) {
-            HStack {
-                Text("2階層ハイブリッド検索結果 (\(docHits.count)文書)")
-                    .font(.caption.bold())
-                    .foregroundStyle(.secondary)
-                Spacer()
-                Text(String(
-                    format: "検索: %.1fms (FTS %.1fms / Vec %.1fms / RRF %.1fms)",
+            Text("検索結果 (\(docHits.count)文書)")
+                .font(.headline)
+                .help(String(
+                    format: "検索時間 %.1fms（全文 %.1fms / ベクトル %.1fms / 統合 %.1fms）",
                     metrics.lastSearchTiming.totalSearchMs,
                     metrics.lastSearchTiming.ftsSearchMs,
                     metrics.lastSearchTiming.vectorSearchMs,
                     metrics.lastSearchTiming.rrfFusionMs
                 ))
-                .font(.caption2)
-                .foregroundStyle(.secondary)
-            }
 
             if !docHits.isEmpty {
                 ForEach(docHits) { docHit in
@@ -435,7 +359,7 @@ public struct KnowledgeWorkspaceView: View {
                     .padding(10)
                     .frame(maxWidth: .infinity, alignment: .leading)
                     .background(
-                        workspace.selectedDocumentId == doc.id ? Color.blue.opacity(0.15) : Color.secondary.opacity(0.08),
+                        workspace.selectedDocumentId == doc.id ? Color.accentColor.opacity(0.16) : Color.secondary.opacity(0.08),
                         in: RoundedRectangle(cornerRadius: 10)
                     )
                 }
@@ -446,7 +370,7 @@ public struct KnowledgeWorkspaceView: View {
 
     private var meetingsListSection: some View {
         VStack(alignment: .leading, spacing: 8) {
-            Text("📝 過去の議事録 (\(filteredMeetings.count))")
+            Text("議事録 (\(filteredMeetings.count))")
                 .font(.caption.bold())
                 .foregroundStyle(.secondary)
 
@@ -473,7 +397,7 @@ public struct KnowledgeWorkspaceView: View {
                     .frame(maxWidth: .infinity, alignment: .leading)
                     .background(
                         (workspace.selectedDocumentId == nil && workspace.selectedMeetingId == meeting.id)
-                            ? Color.blue.opacity(0.15)
+                            ? Color.accentColor.opacity(0.16)
                             : Color.secondary.opacity(0.08),
                         in: RoundedRectangle(cornerRadius: 10)
                     )
@@ -486,7 +410,7 @@ public struct KnowledgeWorkspaceView: View {
     private var vocabularyListSection: some View {
         VStack(alignment: .leading, spacing: 8) {
             HStack {
-                Text("📖 専門用語辞書 (\(workspace.projectService.vocabularies.count))")
+                Text("用語 (\(workspace.projectService.vocabularies.count))")
                     .font(.caption.bold())
                     .foregroundStyle(.secondary)
                 Spacer()
@@ -589,10 +513,11 @@ public struct KnowledgeWorkspaceView: View {
     private var rightDetailAndRAGChatColumn: some View {
         VSplitView {
             upperResourceInspectorPane
-                .frame(minHeight: 260, idealHeight: 360, maxHeight: .infinity)
+                .frame(minHeight: 190, idealHeight: 360, maxHeight: .infinity)
+                .background(Color(nsColor: .textBackgroundColor))
 
             lowerRAGChatAssistantPane
-                .frame(minHeight: 230, idealHeight: 300, maxHeight: .infinity)
+                .frame(minHeight: 165, idealHeight: 300, maxHeight: .infinity)
         }
     }
 
@@ -601,57 +526,22 @@ public struct KnowledgeWorkspaceView: View {
         if let docId = workspace.selectedDocumentId,
            let doc = workspace.documentService.documents.first(where: { $0.id == docId }) {
             VStack(alignment: .leading, spacing: 10) {
-                HStack {
-                    VStack(alignment: .leading, spacing: 2) {
+                HStack(alignment: .top, spacing: 8) {
+                    VStack(alignment: .leading, spacing: 3) {
                         Text(doc.fileName)
                             .font(.title3.bold())
-                        Text("\(doc.category.rawValue) ・ \(doc.classificationStage) ・ パス: \(doc.filePath)")
+                            .lineLimit(2)
+                            .help(doc.fileName)
+                            .textSelection(.enabled)
+                        Text("\(doc.category.rawValue) ・ \(doc.classificationStage) ・ \(doc.filePath)")
                             .font(.caption)
                             .foregroundStyle(.secondary)
+                            .lineLimit(2)
+                            .help(doc.filePath)
                     }
-                    Spacer()
-                    if let pending = workspace.documentService.operationHistories.first(where: { $0.documentId == doc.id && $0.status == .pendingApproval }) {
-                        Button("リネーム提案『\(pending.proposedFileName)』を承認", systemImage: "checkmark.circle.fill") {
-                            try? workspace.documentService.approveAndApplyFileOperation(historyId: pending.id)
-                        }
-                        .buttonStyle(.borderedProminent)
-                        .tint(.orange)
-                        .controlSize(.small)
-                    } else if let applied = workspace.documentService.operationHistories.first(where: { $0.documentId == doc.id && $0.status == .approvedAndApplied }) {
-                        Button("整理前のファイル名へ戻す", systemImage: "arrow.uturn.backward") {
-                            try? workspace.documentService.undoFileOperation(historyId: applied.id)
-                        }
-                        .buttonStyle(.bordered)
-                        .controlSize(.small)
-                    }
+                    .frame(maxWidth: .infinity, alignment: .leading)
 
-                    if isEditingSelectedDoc {
-                        Button("保存して差分インデックス更新", systemImage: "checkmark.circle.fill") {
-                            if let outcome = try? workspace.documentService.updateDocumentContent(
-                                documentId: doc.id,
-                                newContent: editingDocContent
-                            ) {
-                                workspace.statusBannerMessage = "✅ 差分インデックス更新完了（チャンク\(outcome.chunkCount)件 / 再利用\(outcome.reusedVectorCount)件 / 新規生成\(outcome.generatedVectorCount)件）"
-                            }
-                            isEditingSelectedDoc = false
-                        }
-                        .buttonStyle(.borderedProminent)
-                        .controlSize(.small)
-                    } else {
-                        Button("編集", systemImage: "pencil") {
-                            editingDocContent = doc.extractedText
-                            isEditingSelectedDoc = true
-                        }
-                        .buttonStyle(.bordered)
-                        .controlSize(.small)
-                    }
-
-                    Button("削除", systemImage: "trash", role: .destructive) {
-                        try? workspace.documentService.deleteDocument(documentId: doc.id)
-                        workspace.selectedDocumentId = workspace.documentService.documents.first?.id
-                    }
-                    .buttonStyle(.bordered)
-                    .controlSize(.small)
+                    documentActions(for: doc)
                 }
 
                 if let range = workspace.highlightedCharacterRange {
@@ -725,25 +615,72 @@ public struct KnowledgeWorkspaceView: View {
             .padding(16)
         } else {
             ContentUnavailableView(
-                "左の一覧から資料または議事録を選択してください",
+                "資料を選択",
                 systemImage: "doc.text.magnifyingglass",
-                description: Text("選択した資料や議事録の中身をここで確認できます。")
+                description: Text("一覧から資料または議事録を選んでください。")
             )
         }
+    }
+
+    private func documentActions(for doc: MnemosiftCore.Document) -> some View {
+        HStack(spacing: 6) {
+            if isEditingSelectedDoc {
+                Button("保存", systemImage: "checkmark") {
+                    if let outcome = try? workspace.documentService.updateDocumentContent(
+                        documentId: doc.id,
+                        newContent: editingDocContent
+                    ) {
+                        workspace.statusBannerMessage = "差分インデックス更新完了（チャンク\(outcome.chunkCount)件 / 再利用\(outcome.reusedVectorCount)件 / 新規生成\(outcome.generatedVectorCount)件）"
+                    }
+                    isEditingSelectedDoc = false
+                }
+                .buttonStyle(.borderedProminent)
+                .help("保存して差分インデックスを更新")
+            } else {
+                Button("編集", systemImage: "pencil") {
+                    editingDocContent = doc.extractedText
+                    isEditingSelectedDoc = true
+                }
+                .help("資料を編集")
+            }
+
+            Menu("資料のその他の操作", systemImage: "ellipsis.circle") {
+                if let pending = workspace.documentService.operationHistories.first(where: { $0.documentId == doc.id && $0.status == .pendingApproval }) {
+                    Button("「\(pending.proposedFileName)」への変更を承認", systemImage: "checkmark.circle") {
+                        try? workspace.documentService.approveAndApplyFileOperation(historyId: pending.id)
+                    }
+                } else if let applied = workspace.documentService.operationHistories.first(where: { $0.documentId == doc.id && $0.status == .approvedAndApplied }) {
+                    Button("以前のファイル名に戻す", systemImage: "arrow.uturn.backward") {
+                        try? workspace.documentService.undoFileOperation(historyId: applied.id)
+                    }
+                }
+
+                Button("削除", systemImage: "trash", role: .destructive) {
+                    try? workspace.documentService.deleteDocument(documentId: doc.id)
+                    workspace.selectedDocumentId = workspace.documentService.documents.first?.id
+                }
+            }
+            .labelStyle(.iconOnly)
+            .menuStyle(.borderlessButton)
+            .menuIndicator(.hidden)
+            .fixedSize()
+            .help("資料のその他の操作")
+        }
+        .controlSize(.small)
     }
 
     private var lowerRAGChatAssistantPane: some View {
         VStack(alignment: .leading, spacing: 10) {
             HStack {
-                Label("AIに資料・議事録について質問する (ローカルRAG)", systemImage: "sparkles")
+                Label("資料について質問", systemImage: "bubble.left")
                     .font(.headline)
-                    .foregroundStyle(.purple)
                 Spacer()
                 if !workspace.searchService.chatMessages.isEmpty {
-                    Button("チャット履歴クリア", systemImage: "trash") {
+                    Button("チャット履歴を消去", systemImage: "trash") {
                         workspace.searchService.clearChatHistory()
                     }
-                    .controlSize(.mini)
+                    .labelStyle(.iconOnly)
+                    .help("チャット履歴を消去")
                 }
             }
 
@@ -793,17 +730,16 @@ public struct KnowledgeWorkspaceView: View {
                     askRAG()
                 }
                 .buttonStyle(.borderedProminent)
-                .tint(.purple)
                 .controlSize(.small)
             }
         }
         .padding(16)
-        .background(.regularMaterial)
+        .background(Color(nsColor: .controlBackgroundColor))
     }
 
-    // MARK: - Popovers & Helpers
+    // MARK: - Add and import sheets
 
-    private var addDocumentPopoverContent: some View {
+    private var addDocumentSheet: some View {
         VStack(alignment: .leading, spacing: 10) {
             Text("ローカル資料・メモの登録")
                 .font(.headline)
@@ -823,6 +759,8 @@ public struct KnowledgeWorkspaceView: View {
 
             HStack {
                 Spacer()
+                Button("キャンセル") { addItem = nil }
+                    .keyboardShortcut(.cancelAction)
                 Button("登録してAI分類", systemImage: "checkmark.circle.fill") {
                     let url = FileManager.default.temporaryDirectory.appendingPathComponent(newDocTitle)
                     try? newDocContent.write(to: url, atomically: true, encoding: .utf8)
@@ -838,7 +776,7 @@ public struct KnowledgeWorkspaceView: View {
                             workspace.refreshMeetingPartnerState()
                         }
                     }
-                    isShowingAddDocumentPopover = false
+                    addItem = nil
                 }
                 .buttonStyle(.borderedProminent)
             }
@@ -846,7 +784,7 @@ public struct KnowledgeWorkspaceView: View {
         .padding(16)
     }
 
-    private var folderBulkImportPopoverContent: some View {
+    private var folderBulkImportSheet: some View {
         VStack(alignment: .leading, spacing: 12) {
             HStack {
                 Label("フォルダ指定一括読み込み・自動再読み込み監視", systemImage: "folder.badge.gearshape")
@@ -906,39 +844,50 @@ public struct KnowledgeWorkspaceView: View {
                     .font(.caption.bold())
                     .foregroundStyle(.secondary)
 
-                ForEach(workspace.documentService.watchedFolderRecords) { record in
-                    HStack(spacing: 8) {
-                        VStack(alignment: .leading, spacing: 2) {
-                            Text(record.folderPath)
-                                .font(.caption.bold())
-                                .lineLimit(1)
-                            Text("読込済 \(record.importedDocumentCount)件 (Text \(record.textDocumentCount) / 画像OCR \(record.imageDocumentCount) / 対象外スキップ \(record.skippedUnsupportedCount)) ・ \(record.lastSyncStatusMessage)")
-                                .font(.caption2)
-                                .foregroundStyle(.secondary)
-                        }
-                        Spacer()
-                        Button("再スキャン", systemImage: "arrow.clockwise") {
-                            Task {
-                                let summary = await workspace.documentService.importFolderInBackground(
-                                    path: record.folderPath,
-                                    projectId: record.projectId ?? workspace.selectedProjectId,
-                                    includeSubdirectories: record.includeSubdirectories
-                                )
-                                workspace.statusBannerMessage = "📁 \(summary.statusSummaryText)"
-                            }
-                        }
-                        .controlSize(.mini)
-                        .buttonStyle(.bordered)
+                ScrollView {
+                    VStack(alignment: .leading, spacing: 6) {
+                        ForEach(workspace.documentService.watchedFolderRecords) { record in
+                            HStack(spacing: 8) {
+                                VStack(alignment: .leading, spacing: 2) {
+                                    Text(record.folderPath)
+                                        .font(.caption.bold())
+                                        .lineLimit(1)
+                                    Text("読込済 \(record.importedDocumentCount)件 (Text \(record.textDocumentCount) / 画像OCR \(record.imageDocumentCount) / 対象外スキップ \(record.skippedUnsupportedCount)) ・ \(record.lastSyncStatusMessage)")
+                                        .font(.caption2)
+                                        .foregroundStyle(.secondary)
+                                }
+                                Spacer()
+                                Button("再スキャン", systemImage: "arrow.clockwise") {
+                                    Task {
+                                        let summary = await workspace.documentService.importFolderInBackground(
+                                            path: record.folderPath,
+                                            projectId: record.projectId ?? workspace.selectedProjectId,
+                                            includeSubdirectories: record.includeSubdirectories
+                                        )
+                                        workspace.statusBannerMessage = "📁 \(summary.statusSummaryText)"
+                                    }
+                                }
+                                .controlSize(.mini)
+                                .buttonStyle(.bordered)
 
-                        Button("解除", role: .destructive) {
-                            workspace.documentService.stopMonitoringFolder(path: record.folderPath)
+                                Button("解除", role: .destructive) {
+                                    workspace.documentService.stopMonitoringFolder(path: record.folderPath)
+                                }
+                                .controlSize(.mini)
+                                .buttonStyle(.bordered)
+                            }
+                            .padding(6)
+                            .background(.secondary.opacity(0.08), in: RoundedRectangle(cornerRadius: 6))
                         }
-                        .controlSize(.mini)
-                        .buttonStyle(.bordered)
                     }
-                    .padding(6)
-                    .background(.secondary.opacity(0.08), in: RoundedRectangle(cornerRadius: 6))
                 }
+                .frame(maxHeight: 180)
+            }
+
+            HStack {
+                Spacer()
+                Button("閉じる") { addItem = nil }
+                    .keyboardShortcut(.cancelAction)
             }
         }
         .padding(16)
@@ -965,7 +914,7 @@ public struct KnowledgeWorkspaceView: View {
         }
     }
 
-    private var addVocabularyPopoverContent: some View {
+    private var addVocabularySheet: some View {
         VStack(alignment: .leading, spacing: 10) {
             Text("専門用語の手動登録")
                 .font(.headline)
@@ -980,6 +929,8 @@ public struct KnowledgeWorkspaceView: View {
 
             HStack {
                 Spacer()
+                Button("キャンセル") { addItem = nil }
+                    .keyboardShortcut(.cancelAction)
                 Button("辞書に追加") {
                     guard !newTermCanonical.isEmpty else { return }
                     let misreads = newTermMisread
@@ -998,7 +949,7 @@ public struct KnowledgeWorkspaceView: View {
                     newTermReading = ""
                     newTermMisread = ""
                     newTermDefinition = ""
-                    isShowingAddVocabPopover = false
+                    addItem = nil
                     workspace.refreshMeetingPartnerState()
                 }
                 .buttonStyle(.borderedProminent)
@@ -1025,8 +976,9 @@ public struct KnowledgeWorkspaceView: View {
     }
 
     private func runHybridSearch() {
+        guard !submittedQuery.isEmpty else { return }
         _ = workspace.searchService.search(
-            query: searchQuery,
+            query: submittedQuery,
             scopeMode: searchScope,
             targetProjectId: workspace.selectedProjectId
         )
@@ -1040,8 +992,7 @@ public struct KnowledgeWorkspaceView: View {
             workspace.selectedDocumentId = nil
             workspace.selectedMeetingId = item.chunk.sourceId
         case .transcriptSegment:
-            workspace.activeTranscriptId = item.chunk.sourceId
-            workspace.activeMode = .meetingPartner
+            workspace.showTranscript(item.chunk.sourceId)
         }
     }
 

@@ -58,6 +58,54 @@ struct MnemosiftTests {
         #expect(runtimeResolved.appliedScopeLabel.contains("1. 実行時の個別指定"))
     }
 
+    @Test("録音時に選んだモデルと補正モードを会議単位で保存し、再起動後の要約にも適用する")
+    func testRecordingChoicesPersistPerTranscript() throws {
+        let workspace = try makeIsolatedController()
+        let defaults = workspace.modelManager.globalSettings
+        let recording = Recording(title: "検証会議", audioSource: .systemAudio, filePath: "/tmp/recording-choices.wav")
+        let transcript = try workspace.sttService.createTranscriptSession(
+            for: recording,
+            sttModelId: "stt-whisper-large-v3-turbo",
+            correctionMode: .off,
+            summaryLLMModelId: "llm-builtin-structured"
+        )
+        try workspace.database.saveTranscriptSegment(TranscriptSegment(
+            transcriptId: transcript.id,
+            sequenceIndex: 0,
+            startTimeSeconds: 0,
+            endTimeSeconds: 4,
+            rawText: "次回の定例会議で進捗とスケジュールを確認します。"
+        ))
+
+        let legacyTranscript = try workspace.sttService.createTranscriptSession(
+            for: Recording(title: "以前の会議", filePath: "/tmp/legacy-recording.wav"),
+            sttModelId: defaults.realtimeSTTModelId,
+            correctionMode: defaults.correctionMode
+        )
+        let reopened = try AppWorkspaceController(
+            databasePath: workspace.database.databasePath,
+            seedDemoDataIfEmpty: false,
+            googleOAuthTokenStore: InMemoryKeychainTokenStore()
+        )
+
+        let saved = try #require(reopened.sttService.transcripts.first { $0.id == transcript.id })
+        let configuration = reopened.transcriptConfiguration(for: saved)
+        #expect(configuration.realtimeSTTModel.id == "stt-whisper-large-v3-turbo")
+        #expect(configuration.correctionMode == .off)
+        #expect(configuration.llmModel.id == "llm-builtin-structured")
+        #expect(reopened.showTranscript(saved.id))
+        #expect(reopened.meetingPartnerService.liveDigest.summaryEngineName == configuration.llmModel.name)
+        let savedDefaults = reopened.modelManager.globalSettings
+        #expect(savedDefaults.realtimeSTTModelId == defaults.realtimeSTTModelId)
+        #expect(savedDefaults.llmModelId == defaults.llmModelId)
+        #expect(savedDefaults.correctionMode == defaults.correctionMode)
+        #expect(savedDefaults.defaultAudioSource == defaults.defaultAudioSource)
+
+        let legacy = try #require(reopened.sttService.transcripts.first { $0.id == legacyTranscript.id })
+        #expect(legacy.summaryLLMModelId == nil)
+        #expect(reopened.transcriptConfiguration(for: legacy).llmModel.id == defaults.llmModelId)
+    }
+
     @Test("2. 4つのリアルタイム補正モード・STT原文保護・誤補正ロールバック・否定/数値ガードレールの検証")
     func testRealtimeCorrectionModesAndGuardrails() async throws {
         let ws = try makeIsolatedController()

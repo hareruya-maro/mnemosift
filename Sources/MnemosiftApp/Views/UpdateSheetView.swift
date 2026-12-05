@@ -7,26 +7,31 @@ public struct UpdateSheetView: View {
     @State private var updateService = AppUpdateService.shared
     @Environment(\.dismiss) private var dismiss
 
-    public init() {}
+    private let isPresentedAsSheet: Bool
+
+    public init(isPresentedAsSheet: Bool = true) {
+        self.isPresentedAsSheet = isPresentedAsSheet
+    }
 
     public var body: some View {
         VStack(spacing: 0) {
-            // ヘッダー
-            HStack {
-                Label("ソフトウェアアップデート", systemImage: "arrow.triangle.2.circlepath.circle.fill")
-                    .font(.headline)
-                Spacer()
-                Button("閉じる", systemImage: "xmark.circle.fill") {
-                    updateService.isShowingUpdateSheet = false
-                    dismiss()
+            if isPresentedAsSheet {
+                HStack {
+                    Label("ソフトウェアアップデート", systemImage: "arrow.triangle.2.circlepath.circle.fill")
+                        .font(.headline)
+                    Spacer()
+                    Button("閉じる", systemImage: "xmark.circle.fill") {
+                        updateService.isShowingUpdateSheet = false
+                        dismiss()
+                    }
+                    .buttonStyle(.plain)
+                    .foregroundStyle(.secondary)
                 }
-                .buttonStyle(.plain)
-                .foregroundStyle(.secondary)
-            }
-            .padding(16)
-            .background(.regularMaterial)
+                .padding(16)
+                .background(.regularMaterial)
 
-            Divider()
+                Divider()
+            }
 
             ScrollView {
                 VStack(alignment: .leading, spacing: 20) {
@@ -59,7 +64,7 @@ public struct UpdateSheetView: View {
                 .padding(20)
             }
         }
-        .frame(width: 580, height: 500)
+        .frame(width: isPresentedAsSheet ? 580 : nil, height: isPresentedAsSheet ? 500 : nil)
     }
 
     // MARK: - コンポーネント
@@ -95,7 +100,7 @@ public struct UpdateSheetView: View {
             if updateService.status != .checking && !updateService.isDownloading {
                 Button("アップデートを確認", systemImage: "arrow.clockwise") {
                     Task {
-                        await updateService.checkForUpdates(isUserInitiated: true)
+                        await updateService.checkForUpdates(isUserInitiated: true, showsResultInSheet: isPresentedAsSheet)
                     }
                 }
                 .buttonStyle(.bordered)
@@ -277,7 +282,7 @@ public struct UpdateSheetView: View {
             HStack {
                 Button("再試行", systemImage: "arrow.clockwise") {
                     Task {
-                        await updateService.checkForUpdates(isUserInitiated: true)
+                        await updateService.checkForUpdates(isUserInitiated: true, showsResultInSheet: isPresentedAsSheet)
                     }
                 }
                 .buttonStyle(.bordered)

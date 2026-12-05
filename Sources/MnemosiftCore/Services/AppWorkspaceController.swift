@@ -20,20 +20,19 @@ public final class AppWorkspaceController {
     public let meetingPartnerService: MeetingPartnerService
     public let benchmarkRunner: BenchmarkRunner
 
-    // 1ウィンドウ・タブ切替モード（会議パートナー ⇄ 資料検索・整理）
     public var activeMode: WorkspaceMode = .meetingPartner
-    public var isShowingPastSessionsDrawer: Bool = false
-    public var isShowingSettingsSheet: Bool = false
 
     // ナビゲーション状態（録音中も自由に画面遷移可能）
     public var selectedSection: NavigationSection = .home
     public var selectedProjectId: UUID?
     public var activeTranscriptId: UUID?
+    public private(set) var openedStandaloneMeetingId: UUID?
     public var selectedMeetingId: UUID?
     public var selectedDocumentId: UUID?
     public var highlightedSegmentId: UUID?
     public var highlightedCharacterRange: (start: Int, end: Int)?
     public var statusBannerMessage: String?
+    private var lastRecordingTranscriptId: UUID?
     private var lastRealtimeFinalizedKey: String = ""
 
     public init(
@@ -142,12 +141,13 @@ public final class AppWorkspaceController {
 
         // リアルタイム音声キャプチャ＆オンデバイス音声認識のコールバック配線
         recSvc.onProvisionalText = { [weak self] text in
-            guard let self, let trId = self.activeTranscriptId else { return }
-            self.sttService.setProvisionalText(transcriptId: trId, text: text)
+            guard let self, let transcript = self.transcriptForRecordingEvent() else { return }
+            self.sttService.setProvisionalText(transcriptId: transcript.id, text: text)
         }
 
         recSvc.onFinalizedUtterance = { [weak self] text, startSec, endSec in
-            guard let self, let trId = self.activeTranscriptId else { return }
+            guard let self, let transcript = self.transcriptForRecordingEvent() else { return }
+            let trId = transcript.id
             let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
             guard !trimmed.isEmpty else { return }
             let dedupKey = "\(trId.uuidString)::\(trimmed)"
@@ -155,9 +155,9 @@ public final class AppWorkspaceController {
             self.lastRealtimeFinalizedKey = dedupKey
 
             Task { @MainActor in
-                let activeProject = self.projectService.project(for: self.selectedProjectId)
-                let config = self.modelManager.resolveConfiguration(project: activeProject)
-                let vocabs = self.projectService.activeVocabularies(forProjectIds: activeProject.map { [$0.id] } ?? [])
+                let activeProject = self.projectService.project(for: transcript.projectIds.first)
+                let config = self.transcriptConfiguration(for: transcript)
+                let vocabs = self.projectService.activeVocabularies(forProjectIds: transcript.projectIds)
                 let projectSnippets = activeProject.map { [$0.description] } ?? []
 
                 _ = try? await self.sttService.processRealtimeUtteranceChunk(
@@ -215,18 +215,81 @@ public final class AppWorkspaceController {
         }
     }
 
+    private func transcriptForRecordingEvent() -> Transcript? {
+        if let recording = recordingService.activeRecording {
+            let transcript = sttService.transcripts.first { $0.recordingId == recording.id }
+            lastRecordingTranscriptId = transcript?.id
+            return transcript
+        }
+
+        // 停止時に確定した最後の発話も元の録音に保存する。
+        return lastRecordingTranscriptId.flatMap { id in sttService.transcripts.first { $0.id == id } }
+    }
+
+    public func transcriptConfiguration(for transcript: Transcript) -> ResolvedAIConfiguration {
+        let project = projectService.project(for: transcript.projectIds.first)
+        var settings = project?.customAISettings ?? modelManager.globalSettings
+        if modelManager.model(withId: transcript.sttModelId)?.category == .stt {
+            settings.realtimeSTTModelId = transcript.sttModelId
+        }
+        if let llmId = transcript.summaryLLMModelId, modelManager.model(withId: llmId)?.category == .llm {
+            settings.llmModelId = llmId
+        }
+        settings.correctionMode = transcript.correctionMode
+        return modelManager.resolveConfiguration(project: project, runtimeOverride: settings)
+    }
+
     public func refreshMeetingPartnerState() {
-        let tr = activeTranscriptId.flatMap { id in sttService.transcripts.first { $0.id == id } }
-            ?? sttService.transcripts.first
-        let segs = tr.map { sttService.segments(for: $0.id) } ?? []
-        let activeProject = projectService.project(for: selectedProjectId)
-        let config = modelManager.resolveConfiguration(project: activeProject)
+        let transcript = activeTranscriptId.flatMap { id in sttService.transcripts.first { $0.id == id } }
+        let segments = transcript.map { sttService.segments(for: $0.id) } ?? []
+        let project = projectService.project(for: selectedProjectId)
+        let summaryModel = transcript.flatMap { transcript in
+            transcript.summaryLLMModelId.map { _ in transcriptConfiguration(for: transcript).llmModel }
+        } ?? modelManager.resolveConfiguration(project: project).llmModel
         meetingPartnerService.refreshCopilotContext(
-            transcript: tr,
-            segments: segs,
+            transcript: transcript,
+            segments: segments,
             activeProjectId: selectedProjectId,
-            llmModel: config.llmModel
+            llmModel: summaryModel
         )
+    }
+
+    public func startMeetingRecording(
+        title: String,
+        source: AudioSourceType,
+        projectId: UUID?,
+        configuration: ResolvedAIConfiguration
+    ) throws {
+        guard recordingService.activeRecording == nil else {
+            throw NSError(domain: "Mnemosift.Recording", code: 1, userInfo: [
+                NSLocalizedDescriptionKey: "進行中の録音を停止してから、新しい録音を開始してください。"
+            ])
+        }
+
+        let projectIds = projectId.map { [$0] } ?? []
+        let hotwords = projectService.activeVocabularies(forProjectIds: projectIds)
+            .filter { $0.approvalStatus == .approved }
+            .map(\.canonicalForm)
+
+        do {
+            let recording = try recordingService.startRecording(
+                title: title,
+                source: source,
+                projectIds: projectIds,
+                hotwords: hotwords,
+                sttModel: configuration.realtimeSTTModel
+            )
+            let transcript = try sttService.createTranscriptSession(
+                for: recording,
+                sttModelId: configuration.realtimeSTTModel.id,
+                correctionMode: configuration.correctionMode,
+                summaryLLMModelId: configuration.llmModel.id
+            )
+            showTranscript(transcript.id)
+        } catch {
+            _ = try? recordingService.stopRecording()
+            throw error
+        }
     }
 
     /// 仕様書 §5.6: リアルタイム文字起こし結果の手動訂正を適用する
@@ -272,6 +335,51 @@ public final class AppWorkspaceController {
         self.refreshMeetingPartnerState()
     }
 
+    public func prepareNewMeeting() {
+        guard recordingService.activeRecording == nil else { return }
+        activeTranscriptId = nil
+        openedStandaloneMeetingId = nil
+        highlightedSegmentId = nil
+        selectedSection = .recording
+        activeMode = .meetingPartner
+        refreshMeetingPartnerState()
+    }
+
+    @discardableResult
+    public func showTranscript(_ id: UUID, highlightSegmentId: UUID? = nil) -> Bool {
+        guard let transcript = sttService.transcripts.first(where: { $0.id == id }) else { return false }
+        if let recording = recordingService.activeRecording {
+            guard recording.id == transcript.recordingId else {
+                statusBannerMessage = "録音を停止してから、過去の会議を開いてください。"
+                return false
+            }
+            lastRecordingTranscriptId = id
+        }
+        openedStandaloneMeetingId = nil
+        activeTranscriptId = id
+        highlightedSegmentId = highlightSegmentId
+        selectedSection = .recording
+        activeMode = .meetingPartner
+        refreshMeetingPartnerState()
+        return true
+    }
+
+    @discardableResult
+    public func showStandaloneMeeting(_ id: UUID) -> Bool {
+        guard llmService.meetings.contains(where: { $0.id == id }) else { return false }
+        guard recordingService.activeRecording == nil else {
+            statusBannerMessage = "録音を停止してから、過去の会議を開いてください。"
+            return false
+        }
+        activeTranscriptId = nil
+        openedStandaloneMeetingId = id
+        highlightedSegmentId = nil
+        selectedSection = .meetings
+        activeMode = .meetingPartner
+        refreshMeetingPartnerState()
+        return true
+    }
+
     /// 仕様書 §8.4 & §6.4: AIチャットの参照元や議事録から該当ファイル・議事録・文字起こし箇所へ直接移動する
     public func jumpToSource(citation: ChatCitation) {
         switch citation.sourceType {
@@ -284,10 +392,7 @@ public final class AppWorkspaceController {
             selectedSection = .meetings
             activeMode = .knowledgeHub
         case .transcriptSegment:
-            activeTranscriptId = citation.sourceId
-            selectedSection = .recording
-            activeMode = .meetingPartner
-            refreshMeetingPartnerState()
+            guard showTranscript(citation.sourceId) else { return }
         }
         statusBannerMessage = "参照元『\(citation.title)』(\(citation.locationHint)) を表示しています"
     }
@@ -318,20 +423,17 @@ public final class AppWorkspaceController {
                 selectedSection = .meetings
                 activeMode = .knowledgeHub
             } else if sttService.transcripts.contains(where: { $0.id == uuid }) {
-                activeTranscriptId = uuid
-                selectedSection = .recording
-                activeMode = .meetingPartner
-                refreshMeetingPartnerState()
+                guard showTranscript(uuid) else { return }
             }
         }
         statusBannerMessage = "参照元『\(result.title)』(\(result.locationHintText)) を開きました"
     }
 
     public func jumpToTranscript(from meeting: Meeting, highlightSegmentId: UUID? = nil) {
-        if let tid = meeting.transcriptId {
-            activeTranscriptId = tid
-            highlightedSegmentId = highlightSegmentId
-            selectedSection = .recording
+        if let id = meeting.transcriptId, sttService.transcripts.contains(where: { $0.id == id }) {
+            showTranscript(id, highlightSegmentId: highlightSegmentId)
+        } else {
+            showStandaloneMeeting(meeting.id)
         }
     }
 
@@ -414,8 +516,9 @@ public final class AppWorkspaceController {
             relatedDocuments: [doc]
         )
 
-        self.activeTranscriptId = transcript.id
+        if self.selectedSection == .home, self.activeMode == .meetingPartner, self.activeTranscriptId == nil {
+            self.showTranscript(transcript.id)
+        }
         self.selectedMeetingId = meeting.id
-        self.refreshMeetingPartnerState()
     }
 }
