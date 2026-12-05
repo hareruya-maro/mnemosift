@@ -70,9 +70,9 @@ struct MnemosiftApp: App {
     }
 
     var body: some Scene {
-        WindowGroup("Mnemosift — 会議のAIパートナー & ローカルナレッジ") {
+        WindowGroup("Mnemosift") {
             MainWorkspaceView(workspace: workspace)
-                .frame(minWidth: 800, minHeight: 540)
+                .frame(minWidth: 880, minHeight: 580)
                 .sheet(isPresented: $updateService.isShowingUpdateSheet) {
                     UpdateSheetView()
                 }
@@ -84,8 +84,20 @@ struct MnemosiftApp: App {
                     }
                 }
         }
+        .defaultSize(width: 1160, height: 750)
         .windowResizability(.contentMinSize)
         .commands {
+            SidebarCommands()
+            CommandGroup(after: .sidebar) {
+                Button("会議パートナー", systemImage: "waveform") {
+                    workspace.activeMode = .meetingPartner
+                }
+                .keyboardShortcut("1")
+                Button("資料ライブラリ", systemImage: "books.vertical") {
+                    workspace.activeMode = .knowledgeHub
+                }
+                .keyboardShortcut("2")
+            }
             CommandGroup(after: .appInfo) {
                 Button("アップデートを確認...") {
                     Task {
@@ -93,6 +105,10 @@ struct MnemosiftApp: App {
                     }
                 }
             }
+        }
+
+        Settings {
+            SettingsAndToolsView(workspace: workspace)
         }
 
         // §8.3 メニューバー常駐コントロール（同期状態表示・手動同期・一時停止・環境設定）
@@ -256,6 +272,7 @@ struct MnemosiftApp: App {
 
 public struct GoogleDriveMenuBarView: View {
     @Bindable var workspace: AppWorkspaceController
+    @Environment(\.openSettings) private var openSettings
 
     public init(workspace: AppWorkspaceController) {
         self.workspace = workspace
@@ -265,7 +282,7 @@ public struct GoogleDriveMenuBarView: View {
         let syncService = workspace.googleDriveSyncService
 
         VStack(alignment: .leading, spacing: 6) {
-            Text("☁️ Google Drive 同期ステータス")
+            Text("Google Drive 同期")
                 .font(.headline)
 
             HStack {
@@ -303,7 +320,7 @@ public struct GoogleDriveMenuBarView: View {
 
             Button("同期設定・フォルダ管理を開く...", systemImage: "gearshape") {
                 NSApplication.shared.activate(ignoringOtherApps: true)
-                workspace.isShowingSettingsSheet = true
+                openSettings()
             }
 
             Divider()

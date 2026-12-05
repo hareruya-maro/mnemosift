@@ -40,7 +40,8 @@ public final class STTService {
     public func createTranscriptSession(
         for recording: Recording,
         sttModelId: String,
-        correctionMode: RealtimeCorrectionMode
+        correctionMode: RealtimeCorrectionMode,
+        summaryLLMModelId: String? = nil
     ) throws -> Transcript {
         let transcript = Transcript(
             recordingId: recording.id,
@@ -48,11 +49,12 @@ public final class STTService {
             projectIds: recording.projectIds,
             sttModelId: sttModelId,
             correctionMode: correctionMode,
+            summaryLLMModelId: summaryLLMModelId,
             language: "ja-JP"
         )
+        try database.saveTranscript(transcript)
         transcripts.insert(transcript, at: 0)
         segmentsByTranscriptId[transcript.id] = []
-        try database.saveTranscript(transcript)
         return transcript
     }
 

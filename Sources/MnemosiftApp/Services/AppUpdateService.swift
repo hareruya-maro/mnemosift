@@ -75,7 +75,8 @@ public final class AppUpdateService: NSObject, @unchecked Sendable {
 
     /// アップデートの確認を実行
     /// - Parameter isUserInitiated: ユーザーによる手動確認かどうか
-    public func checkForUpdates(isUserInitiated: Bool = false) async {
+    /// - Parameter showsResultInSheet: 確認結果をメインウインドウのシートに表示するかどうか
+    public func checkForUpdates(isUserInitiated: Bool = false, showsResultInSheet: Bool = true) async {
         guard status != .checking && !isDownloading else { return }
 
         status = .checking
@@ -86,7 +87,7 @@ public final class AppUpdateService: NSObject, @unchecked Sendable {
         switch result {
         case .upToDate:
             status = .upToDate(version: currentVersion)
-            if isUserInitiated {
+            if isUserInitiated && showsResultInSheet {
                 isShowingUpdateSheet = true
             }
 
@@ -97,11 +98,13 @@ public final class AppUpdateService: NSObject, @unchecked Sendable {
                 return
             }
             status = .updateAvailable(release: release)
-            isShowingUpdateSheet = true
+            if showsResultInSheet {
+                isShowingUpdateSheet = true
+            }
 
         case let .failed(error):
             status = .failed(message: error)
-            if isUserInitiated {
+            if isUserInitiated && showsResultInSheet {
                 isShowingUpdateSheet = true
             }
         }

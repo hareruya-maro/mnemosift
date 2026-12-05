@@ -91,14 +91,14 @@ public final class LiveAudioStreamEngine: NSObject, SCStreamOutput, SCStreamDele
         return bundlePath.hasSuffix(".app") && Bundle.main.object(forInfoDictionaryKey: "NSSpeechRecognitionUsageDescription") != nil
     }
 
-    public static func requestPermissions() async -> (mic: Bool, speech: Bool) {
-        let micStatus = await withCheckedContinuation { continuation in
-            AVCaptureDevice.requestAccess(for: .audio) { granted in
-                continuation.resume(returning: granted)
-            }
+    public static func requestPermissions(requestMicrophone: Bool = true) async -> (mic: Bool, speech: Bool) {
+        let micStatus = if requestMicrophone {
+            await AVCaptureDevice.requestAccess(for: .audio)
+        } else {
+            true
         }
 
-        guard canSafelyUseSpeechRecognizerTCC else {
+        guard micStatus, canSafelyUseSpeechRecognizerTCC else {
             return (micStatus, false)
         }
 

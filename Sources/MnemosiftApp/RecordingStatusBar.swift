@@ -11,15 +11,18 @@ public struct RecordingStatusBar: View {
     public var body: some View {
         HStack(spacing: 16) {
             HStack(spacing: 8) {
-                Circle()
-                    .fill(workspace.recordingService.state == .recording ? .red : .orange)
-                    .frame(width: 10, height: 10)
-                Text(workspace.recordingService.state.rawValue)
-                    .font(.subheadline.bold())
+                Label(
+                    workspace.recordingService.state.rawValue,
+                    systemImage: workspace.recordingService.state == .recording ? "record.circle" : "pause.circle"
+                )
+                .font(.callout.bold())
+                .foregroundStyle(workspace.recordingService.state == .recording ? .red : .secondary)
                 if let rec = workspace.recordingService.activeRecording {
                     Text("『\(rec.title)』(\(rec.audioSource.displayName))")
                         .font(.subheadline)
                         .foregroundStyle(.secondary)
+                        .lineLimit(1)
+                        .help(rec.title)
                 }
             }
 
@@ -31,7 +34,8 @@ public struct RecordingStatusBar: View {
                     .font(.caption)
                     .foregroundStyle(.secondary)
                 ProgressView(value: workspace.recordingService.inputLevel, total: 1.0)
-                    .frame(width: 90)
+                    .accessibilityLabel("入力レベル")
+                    .frame(width: 64)
             }
 
             Spacer()
@@ -62,6 +66,6 @@ public struct RecordingStatusBar: View {
         }
         .padding(.horizontal, 16)
         .padding(.vertical, 8)
-        .background(.red.opacity(0.12))
+        .background(.bar)
     }
 }
